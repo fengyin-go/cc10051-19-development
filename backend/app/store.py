@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.seed import SEED_ROWS
+from app.seed_delay import SEED_DELAY_ROWS
 
 
 class Store:
@@ -14,6 +15,10 @@ class Store:
         self._tables: dict[str, list[dict[str, Any]]] = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        # 延误办理视图的场景数据：dist_task 追加带时间字段的场景批次，
+        # 其余为新表（回执事件、窗口核对快照、更正依据、重办凭据）。
+        for name, rows in SEED_DELAY_ROWS.items():
+            self._tables.setdefault(name, []).extend(dict(row) for row in rows)
 
     def module_names(self) -> list[str]:
         return sorted(self._tables)

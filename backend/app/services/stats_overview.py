@@ -75,16 +75,48 @@ class StatsOverviewService(BaseModuleService):
                 "golden_total": sum(int(p.get("金记录数", "0") or 0) for p in rows)}
 
     def consume_dist_latency(self, entry_id: int) -> dict[str, Any]:
-        """读取分发模块的积压量估算分发延迟。"""
+        """读取分发延迟：有真实送达/回执时刻的场景批次按实际口径，其余回退积压估计。
+
+        延误办理视图（delay_board）的场景批次带业务窗口与实际送达时间，
+        这里复用同一数据源，避免看板只展示 backlog × 10 的估计值。
+        """
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return {}
         rows = store.rows("dist_task")
-        backlog = sum(1 for t in rows if t.get("status") in ("排队中", "分发中"))
-        failed = sum(1 for t in rows if t.get("status") == "分发失败")
-        latency = backlog * 10 + failed * 30
+        scenario = [t for t in rows if t.get("业务窗口")]
+        generic = [t for t in rows if not t.get("业务窗口")]
+
+        # 真实口径：取已送达批次的实际送达延误与回执滞后均值。
+        def _to_int(raw: Any) -> int:
+            try:
+                return int(str(raw or "0").strip())
+            except ValueError:
+                return 0
+
+        delivered = [t for t in scenario if t.get("实际送达时间")]
+        real_delay_values = [_to_int(t.get("送达延误分钟")) for t in delivered]
+        lag_values = [_to_int(t.get("回执滞后分钟")) for t in delivered
+                      if t.get("回执滞后分钟") is not None]
+        real_latency = round(sum(real_delay_values) / len(real_delay_values), 1) \
+            if real_delay_values else 0
+        receipt_lag = round(sum(lag_values) / len(lag_values), 1) if lag_values else 0
+
+        # 估计口径：仍在途的通用示例批次，保留原有积压估算作为兜底。
+        backlog = sum(1 for t in generic if t.get("status") in ("排队中", "分发中"))
+        failed = sum(1 for t in generic if t.get("status") == "分发失败")
+        estimated = backlog * 10 + failed * 30
+        latency = real_latency if real_delay_values else estimated
         entry["分发延迟"] = str(latency)
-        return {"backlog": backlog, "failed": failed, "latency_minutes": latency}
+        return {
+            "backlog": backlog,
+            "failed": failed,
+            "latency_minutes": latency,
+            "口径": "真实送达" if real_delay_values else "积压估计",
+            "平均送达延误分钟": real_latency,
+            "平均回执滞后分钟": receipt_lag,
+            "真实送达批次": len(delivered),
+        }
 
     def ignore_alert(self, entry_id: int, reason: str) -> str:
         """忽略越界告警并记录忽略原因。"""
